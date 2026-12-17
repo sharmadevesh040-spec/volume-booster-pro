@@ -13,6 +13,11 @@ DEFAULT_APO_PATHS = [
     r"C:\Program Files (x86)\EqualizerAPO"
 ]
 
+APO_CLSIDS = {
+    "{EACD2258-FCAC-4FF4-B36D-419E924A6D79}",  # EqualizerAPO Pre-Mix Class
+    "{EC1CC9CE-FAED-4822-828A-82A81A6F018F}",  # EqualizerAPO Post-Mix Class
+}
+
 INCLUDE_DIRECTIVE = "Include: VolumeBoosterPro.txt"
 CONFIG_FILE_NAME = "config.txt"
 PROFILE_FILE_NAME = "VolumeBoosterPro.txt"
@@ -52,24 +57,116 @@ class EqualizerApoEngine:
         dll_path = os.path.join(self.install_dir, "EqualizerAPO.dll")
         return os.path.exists(dll_path)
 
-    def is_speaker_configured(self) -> bool:
-        """Check if Realtek / Laptop Speakers are registered in Equalizer APO registry."""
+    def get_active_endpoint_info(self) -> Tuple[Optional[str], str]:
+        """Return (endpoint_guid, friendly_name) for the active Windows default playback device."""
         try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\EqualizerAPO\Child APOs") as key:
-                num_subkeys, _, _ = winreg.QueryInfoKey(key)
-                for i in range(num_subkeys):
-                    sub = winreg.EnumKey(key, i)
-                    try:
-                        dev_key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\\" + sub + r"\Properties"
-                        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, dev_key_path) as dkey:
-                            val, _ = winreg.QueryValueEx(dkey, "{a45c254e-df1c-4efd-8020-67d146a850e0},2")
-                            if val and "speaker" in str(val).lower() and "bth" not in str(val).lower():
-                                return True
-                    except Exception:
-                        pass
+            import comtypes
+            from pycaw.pycaw import AudioUtilities
+            comtypes.CoInitialize()
+            spk = AudioUtilities.GetSpeakers()
+            if spk and getattr(spk, "id", None):
+                guid = str(spk.id).split(".")[-1]
+                name = str(getattr(spk, "FriendlyName", "") or "Default Audio Device")
+                return guid, name
         except Exception:
             pass
-        return False
+
+        # Fallback: scan MMDevices for an active render endpoint (DeviceState == 1)
+        base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0, winreg.KEY_READ) as root:
+                count, _, _ = winreg.QueryInfoKey(root)
+                for i in range(count):
+                    guid = winreg.EnumKey(root, i)
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{base}\{guid}", 0, winreg.KEY_READ) as dk:
+                            state, _ = winreg.QueryValueEx(dk, "DeviceState")
+                            if state != 1:
+                                continue
+                        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{base}\{guid}\Properties", 0, winreg.KEY_READ) as pk:
+                            dev, _ = winreg.QueryValueEx(pk, "{a45c254e-df1c-4efd-8020-67d146a850e0},2")
+                            desc, _ = winreg.QueryValueEx(pk, "{b3f8fa53-0004-438e-9003-51a46e139bfc},6")
+                            return guid, f"{dev} ({desc})"
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        return None, "Default Audio Device"
+
+    def is_endpoint_apo_hooked(self, endpoint_guid: Optional[str]) -> Tuple[bool, bool]:
+        """
+        Verify whether Equalizer APO is genuinely attached to the given endpoint GUID
+        in MMDevices FxProperties and whether Windows Audio Enhancements are enabled.
+        Returns (is_hooked, enhancements_disabled).
+        """
+        if not endpoint_guid:
+            return False, False
+
+        fx_key_path = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\{endpoint_guid}\FxProperties"
+        has_apo_clsid = False
+        enhancements_disabled = False
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, fx_key_path, 0, winreg.KEY_READ) as fx_key:
+                idx = 0
+                while True:
+                    try:
+                        name, val, _ = winreg.EnumValue(fx_key, idx)
+                        idx += 1
+                    except OSError:
+                        break
+
+                    # Windows Disable_SysFx flags
+                    if name.lower().startswith("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},") and val == 1:
+                        enhancements_disabled = True
+
+                    val_str = " ".join(val) if isinstance(val, (list, tuple)) else str(val)
+                    val_upper = val_str.upper()
+                    if any(clsid in val_upper for clsid in APO_CLSIDS):
+                        has_apo_clsid = True
+        except Exception:
+            return False, False
+
+        return has_apo_clsid, enhancements_disabled
+
+    def get_diagnostics(self) -> Dict[str, Any]:
+        """Return detailed Equalizer APO and active playback device diagnostics."""
+        installed = self.is_installed()
+        integrated = self.is_integrated() if installed else False
+        guid, name = self.get_active_endpoint_info()
+        hooked, enh_disabled = self.is_endpoint_apo_hooked(guid) if installed else (False, False)
+
+        active_ok = installed and hooked and not enh_disabled
+        reason = ""
+        if not installed:
+            reason = "Equalizer APO is not installed on this PC."
+        elif enh_disabled:
+            reason = f"Windows 'Audio enhancements' are turned OFF on '{name}'. Enable them in Sound Settings."
+        elif not hooked:
+            reason = (
+                f"Equalizer APO is installed, but NOT attached to your active device '{name}' "
+                f"(a Windows/audio driver update may have reset it). Click 'Select Speakers (Admin)' to re-enable."
+            )
+        elif not integrated:
+            reason = "Equalizer APO is attached, waiting to link VolumeBoosterPro.txt into config.txt."
+        else:
+            reason = f"Active on '{name}' via audiodg.exe."
+
+        return {
+            "installed": installed,
+            "integrated": integrated,
+            "active_device_guid": guid,
+            "active_device_name": name,
+            "endpoint_hooked": hooked,
+            "enhancements_disabled": enh_disabled,
+            "active": active_ok,
+            "reason": reason,
+        }
+
+    def is_speaker_configured(self) -> bool:
+        """Return True only if Equalizer APO is genuinely attached to the active playback device."""
+        diag = self.get_diagnostics()
+        return bool(diag["active"])
 
     def launch_configurator(self) -> bool:
         """Launch Equalizer APO Configurator (DeviceSelector.exe) as Administrator."""
@@ -163,7 +260,9 @@ class EqualizerApoEngine:
         if not self.is_installed():
             return False, "Equalizer APO is not installed."
 
-        self.ensure_integration()
+        ok_int, msg_int = self.ensure_integration()
+        if not ok_int and not self.is_integrated():
+            return False, msg_int
 
         # Calculate decibel preamp from percentage
         import math

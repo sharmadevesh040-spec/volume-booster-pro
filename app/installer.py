@@ -45,11 +45,28 @@ UNINSTALL_REG_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_
 
 
 def is_running_installed() -> bool:
-    """Return True if the running process is located inside the official install folder."""
+    """Return True if the running process is located inside any official install folder."""
     try:
         current_exe = os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0])
-        common = os.path.commonpath([current_exe, INSTALL_DIR])
-        return os.path.abspath(common) == os.path.abspath(INSTALL_DIR)
+        current_dir = os.path.dirname(current_exe)
+
+        # If Inno Setup uninstaller or batch uninstaller exists right next to the binary, it's installed
+        if os.path.exists(os.path.join(current_dir, "unins000.exe")) or os.path.exists(os.path.join(current_dir, "uninstall.bat")):
+            return True
+
+        candidate_dirs = [
+            INSTALL_DIR,
+            os.path.join(os.getenv("LOCALAPPDATA", os.path.expanduser("~\\AppData\\Local")), "Programs", APP_DISPLAY_NAME),
+            os.path.join(os.getenv("ProgramFiles", r"C:\Program Files"), APP_DISPLAY_NAME),
+            os.path.join(os.getenv("ProgramFiles(x86)", r"C:\Program Files (x86)"), APP_DISPLAY_NAME),
+        ]
+        for folder in candidate_dirs:
+            try:
+                if os.path.abspath(os.path.commonpath([current_exe, folder])) == os.path.abspath(folder):
+                    return True
+            except ValueError:
+                continue
+        return False
     except Exception:
         return False
 
@@ -171,12 +188,32 @@ exit
     return uninstall_path
 
 
+def _stop_other_installed_instances() -> None:
+    """Terminate older running VolumeBoosterPro.exe instances so files can be replaced cleanly."""
+    if os.name != "nt":
+        return
+    try:
+        current_pid = os.getpid()
+        ps_cmd = (
+            f"Get-Process -Name 'VolumeBoosterPro' -ErrorAction SilentlyContinue | "
+            f"Where-Object {{ $_.Id -ne {current_pid} }} | Stop-Process -Force -ErrorAction SilentlyContinue"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW
+        )
+    except Exception:
+        pass
+
+
 def install_to_system(create_desktop: bool = True, create_start_menu: bool = True, start_with_windows: bool = True) -> Tuple[bool, str]:
     """
     Perform the complete installation to %LOCALAPPDATA%\\Programs\\VolumeBoosterPro.
     Returns (success, target_executable_path).
     """
     try:
+        _stop_other_installed_instances()
         os.makedirs(INSTALL_DIR, exist_ok=True)
         is_frozen = getattr(sys, "frozen", False)
 

@@ -6,6 +6,9 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     name: Build Windows Installer & Portable Package
@@ -56,15 +59,31 @@ jobs:
       - name: Create Portable Zip Distribution
         shell: pwsh
         run: |
-          Compress-Archive -Path dist\VolumeBoosterPro\* -DestinationPath dist\VolumeBoosterPro-Windows-Portable.zip -Force
+          Compress-Archive -Path dist\VolumeBoosterPro -DestinationPath dist\VolumeBoosterPro-Windows-Portable.zip -Force
 
-      - name: Generate SHA-256 Checksums
+      - name: Generate SHA-256 Checksums & Release Body
         shell: pwsh
         run: |
           $h1 = (Get-FileHash -Algorithm SHA256 "dist\VolumeBoosterPro-Setup.exe").Hash
           $h2 = (Get-FileHash -Algorithm SHA256 "dist\VolumeBoosterPro-Windows-Portable.zip").Hash
+          $s1 = (Get-Item "dist\VolumeBoosterPro-Setup.exe").Length
+          $s2 = (Get-Item "dist\VolumeBoosterPro-Windows-Portable.zip").Length
           "$h1  VolumeBoosterPro-Setup.exe`n$h2  VolumeBoosterPro-Windows-Portable.zip" | Out-File -Encoding ascii "dist\SHA256SUMS.txt"
           Get-Content "dist\SHA256SUMS.txt"
+
+          $bodyLines = @(
+            "## Windows Installation",
+            "1. Download **VolumeBoosterPro-Setup.exe** below.",
+            "2. Run the setup wizard (automatically detects Windows 10/11 64-bit, creates Desktop & Start Menu shortcuts, and checks Equalizer APO configuration).",
+            "3. Launch **Volume Booster Pro**!",
+            "",
+            "*(Or download **VolumeBoosterPro-Windows-Portable.zip**, extract it, and run VolumeBoosterPro.exe with no installation required.)*",
+            "",
+            "### Integrity Checksums (SHA-256)",
+            "- VolumeBoosterPro-Setup.exe ($s1 bytes): ``$h1``",
+            "- VolumeBoosterPro-Windows-Portable.zip ($s2 bytes): ``$h2``"
+          )
+          $bodyLines -join "`n" | Out-File -Encoding utf8 "dist\GITHUB_RELEASE_BODY.md"
 
       - name: Upload Build Artifacts (CI Run)
         uses: actions/upload-artifact@v4
@@ -83,6 +102,7 @@ jobs:
             dist/VolumeBoosterPro-Setup.exe
             dist/VolumeBoosterPro-Windows-Portable.zip
             dist/SHA256SUMS.txt
+          body_path: dist/GITHUB_RELEASE_BODY.md
           draft: false
           prerelease: false
           generate_release_notes: true

@@ -6,15 +6,16 @@ system-wide volume controls, 3-band equalizer, presets, and tray management.
 
 import os
 import sys
+import ctypes
 import subprocess
 from typing import Any
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider,
     QPushButton, QComboBox, QCheckBox, QFrame, QScrollArea, QInputDialog,
     QMessageBox, QFileDialog
 )
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtCore import Qt, QThread, Slot
+from PySide6.QtCore import Qt, QThread, QTimer, Slot
 
 from app.config import ConfigManager, DEFAULT_PRESETS, APP_DISPLAY_NAME, APP_VERSION, get_asset_path
 from app.dsp import volume_percent_to_db
@@ -43,9 +44,11 @@ class MainWindow(QMainWindow):
         self.config = config
         self.apo = apo_engine
 
-        self.setWindowTitle(f"{APP_DISPLAY_NAME} — Windows System-Wide Audio Enhancer")
-        self.setMinimumSize(490, 780)
-        self.resize(520, 840)
+        self.setWindowTitle("Windows System-Wide Audio Enhancer")
+        self.setMinimumSize(490, 560)
+        screen = QApplication.primaryScreen()
+        avail_h = screen.availableGeometry().height() if screen else 820
+        self.resize(520, min(780, max(580, avail_h - 48)))
 
         # Set application icon
         icon_path = get_asset_path("icon.png")
@@ -74,10 +77,27 @@ class MainWindow(QMainWindow):
         self.monitor.spectrum_updated.connect(self.visualizer.update_audio_data)
         self.monitor.start_monitoring()
 
+        # Live Equalizer APO & endpoint monitor (detects device changes or Configurator updates)
+        self._last_apo_signature = None
+        self._apo_poll_timer = QTimer(self)
+        self._apo_poll_timer.setInterval(2500)
+        self._apo_poll_timer.timeout.connect(self._poll_apo_diagnostics)
+        self._apo_poll_timer.start()
+
     def _init_ui(self):
         """Construct the complete user interface layout."""
-        central_widget = QWidget(self)
-        self.setCentralWidget(central_widget)
+        scroll_area = QScrollArea(self)
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QFrame.NoFrame)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll_area.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+        self.setCentralWidget(scroll_area)
+
+        central_widget = QWidget()
+        scroll_area.setWidget(central_widget)
 
         main_layout = QVBoxLayout(central_widget)
         main_layout.setContentsMargins(16, 14, 16, 14)
@@ -389,7 +409,7 @@ class MainWindow(QMainWindow):
         set_layout.setContentsMargins(12, 6, 12, 6)
 
         self.chk_startup = QCheckBox("Start with Windows")
-        self.chk_startup.setChecked(self.config.settings.get("start_with_windows", False))
+        self.chk_startup.setChecked(self.config.is_start_with_windows_enabled())
         self.chk_startup.toggled.connect(self._on_startup_toggled)
         set_layout.addWidget(self.chk_startup)
 
@@ -495,6 +515,8 @@ class MainWindow(QMainWindow):
         db = volume_percent_to_db(vol)
         self.vol_db_lbl.setText(f"{db:+.1f} dB")
         self.warning_box.setVisible(vol > 200)
+        if not self.config.settings.get("bypassed", False):
+            self.status_pill.setText(f"BOOSTING ({int(vol)}%)")
 
         for v, btn in self.tick_buttons.items():
             if abs(v - vol) < 2:
@@ -516,9 +538,30 @@ class MainWindow(QMainWindow):
                     "border-radius: 8px; color: #f8fafc; font-weight: 600;"
                 )
 
+    def _poll_apo_diagnostics(self):
+        """Periodically refresh APO diagnostics when window is visible or active endpoint changes."""
+        self.apo = EqualizerApoEngine()
+        diag = self.apo.get_diagnostics()
+        sig = (
+            diag["installed"],
+            diag["active"],
+            diag["enhancements_disabled"],
+            diag["active_device_guid"],
+        )
+        if sig != self._last_apo_signature:
+            self._last_apo_signature = sig
+            self._update_apo_status_badge()
+
     def _update_apo_status_badge(self):
-        installed = self.apo.is_installed()
-        configured = self.apo.is_speaker_configured()
+        diag = self.apo.get_diagnostics()
+        self._last_apo_signature = (
+            diag["installed"],
+            diag["active"],
+            diag["enhancements_disabled"],
+            diag["active_device_guid"],
+        )
+        installed = diag["installed"]
+        configured = diag["active"]
         if installed and configured:
             self.apo_badge.setText("EQUALIZER APO: ACTIVE")
             self.apo_badge.setStyleSheet(
@@ -527,15 +570,17 @@ class MainWindow(QMainWindow):
             )
             self.setup_banner.setVisible(False)
         elif installed:
-            self.apo_badge.setText("APO: CONFIGURE SPEAKERS")
+            if diag["enhancements_disabled"]:
+                self.apo_badge.setText("APO: ENHANCEMENTS OFF")
+                self.banner_title.setText("⚠️ WINDOWS AUDIO ENHANCEMENTS DISABLED")
+            else:
+                self.apo_badge.setText("APO: CONFIGURE SPEAKERS")
+                self.banner_title.setText("⚠️ RE-ATTACH ACTIVE DEVICE IN EQUALIZER APO")
             self.apo_badge.setStyleSheet(
                 "background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.5); "
                 "border-radius: 10px; color: #fbbf24; font-size: 10px; font-weight: 800; padding: 4px 10px;"
             )
-            self.banner_title.setText("⚠️ CONFIGURE SPEAKERS IN EQUALIZER APO")
-            self.banner_desc.setText(
-                "Equalizer APO is installed! Click 'Select Speakers' below to ensure laptop speakers are checked in the Configurator."
-            )
+            self.banner_desc.setText(diag["reason"])
             self.setup_banner.setVisible(True)
         else:
             self.apo_badge.setText("APO: SETUP REQUIRED")
@@ -589,25 +634,23 @@ class MainWindow(QMainWindow):
         if notify_apo and self.apo.is_installed():
             self.apo.update_profile(vol, bass, voice, treble, bypassed=bypassed, device_name=device)
 
-        # 2. Synchronize Windows Master Endpoint Volume & Unmute Apps
-        if HAS_PYCAW:
+        # 2. Synchronize Windows Master Endpoint Volume & Unmute Apps (only when boosting >100%)
+        if HAS_PYCAW and not bypassed and vol > 100:
             try:
                 spk = AudioUtilities.GetSpeakers()
                 if spk and spk.EndpointVolume:
                     ep_vol = spk.EndpointVolume
-                    if vol >= 100:
-                        curr_scalar = float(ep_vol.GetMasterVolumeLevelScalar())
-                        if curr_scalar < 0.999:
-                            ep_vol.SetMasterVolumeLevelScalar(1.0, None)
+                    curr_scalar = float(ep_vol.GetMasterVolumeLevelScalar())
+                    if curr_scalar < 0.999:
+                        ep_vol.SetMasterVolumeLevelScalar(1.0, None)
 
                 # Ensure active app sessions aren't attenuated in Windows Volume Mixer
-                if vol >= 100:
-                    sessions = AudioUtilities.GetAllSessions()
-                    for session in sessions:
-                        if session.Process:
-                            s_vol = session.SimpleAudioVolume
-                            if s_vol and s_vol.GetMasterVolume() < 0.99:
-                                s_vol.SetMasterVolume(1.0, None)
+                sessions = AudioUtilities.GetAllSessions()
+                for session in sessions:
+                    if session.Process:
+                        s_vol = session.SimpleAudioVolume
+                        if s_vol and s_vol.GetMasterVolume() < 0.99:
+                            s_vol.SetMasterVolume(1.0, None)
                 spk = None
             except Exception:
                 pass
@@ -758,9 +801,16 @@ class MainWindow(QMainWindow):
 
     def restore_from_tray(self):
         """Unhide, raise and focus window."""
+        self.setVisible(True)
         self.show()
-        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized | Qt.WindowState.WindowActive)
+        self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
         self.showNormal()
+        try:
+            hwnd = int(self.winId())
+            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
         self.raise_()
         self.activateWindow()
 
@@ -783,6 +833,10 @@ class MainWindow(QMainWindow):
 
     def exit_app(self):
         """Clean shutdown."""
+        try:
+            self._apo_poll_timer.stop()
+        except Exception:
+            pass
         try:
             self.monitor.stop()
         except Exception:

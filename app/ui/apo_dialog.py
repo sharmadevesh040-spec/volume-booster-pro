@@ -70,6 +70,7 @@ class ApoSetupDialog(QDialog):
         card_layout.addWidget(self.config_label)
 
         self.speaker_status_label = QLabel("Device Selection: Checking...")
+        self.speaker_status_label.setWordWrap(True)
         self.speaker_status_label.setStyleSheet("font-size: 11px; color: #fbbf24;")
         card_layout.addWidget(self.speaker_status_label)
 
@@ -127,27 +128,36 @@ class ApoSetupDialog(QDialog):
     def _refresh_status(self):
         """Update detection UI."""
         self.apo = EqualizerApoEngine()
-        installed = self.apo.is_installed()
+        diag = self.apo.get_diagnostics()
+        installed = diag["installed"]
 
         if installed:
-            self.status_header.setText("Detection Status: ✅ Installed and Ready")
+            self.status_header.setText("Detection Status: ✅ Equalizer APO Installed")
             self.status_header.setStyleSheet("color: #10b981; font-weight: 800; font-size: 13px;")
             self.path_label.setText(f"Install Path: {self.apo.install_dir}")
 
-            integrated = self.apo.is_integrated()
+            integrated = diag["integrated"]
             if integrated:
-                self.config_label.setText("Integration Status: ⚡ Active (VolumeBoosterPro.txt linked in config.txt)")
+                self.config_label.setText("Profile Link: ⚡ Linked (VolumeBoosterPro.txt in config.txt)")
                 self.config_label.setStyleSheet("color: #00f0ff; font-size: 11px;")
             else:
-                self.config_label.setText("Integration Status: Ready to link on first boost.")
+                self.config_label.setText("Profile Link: Ready to link on first boost.")
                 self.config_label.setStyleSheet("color: #fbbf24; font-size: 11px;")
 
-            is_configured = self.apo.is_speaker_configured()
-            if is_configured:
-                self.speaker_status_label.setText("Device Status: 🔊 Speakers configured in Equalizer APO.")
+            dev_name = diag["active_device_name"]
+            if diag["active"]:
+                self.speaker_status_label.setText(f"Active Device: 🔊 {dev_name} — Hooked & Boosting!")
                 self.speaker_status_label.setStyleSheet("color: #34d399; font-size: 11px; font-weight: 700;")
+            elif diag["enhancements_disabled"]:
+                self.speaker_status_label.setText(
+                    f"Active Device: ⚠️ Audio Enhancements are DISABLED on '{dev_name}'. Enable them in Windows Sound Settings."
+                )
+                self.speaker_status_label.setStyleSheet("color: #f87171; font-size: 11px; font-weight: 700;")
             else:
-                self.speaker_status_label.setText("Device Status: ⚠️ Click 'Open Configurator' to select Speakers.")
+                self.speaker_status_label.setText(
+                    f"Active Device: ⚠️ '{dev_name}' is NOT hooked in Equalizer APO. "
+                    "Click 'Open Configurator', check your active Speakers/Headphones, and click OK."
+                )
                 self.speaker_status_label.setStyleSheet("color: #fbbf24; font-size: 11px; font-weight: 700;")
 
             self.btn_configurator.setVisible(True)

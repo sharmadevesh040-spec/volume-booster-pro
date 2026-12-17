@@ -127,10 +127,13 @@ def run_tests():
     # Test 7: Equalizer APO Engine
     print("[Test 7] Validating Equalizer APO Engine...")
     apo = EqualizerApoEngine()
+    diag = apo.get_diagnostics()
+    assert "installed" in diag and "active" in diag and "active_device_name" in diag
     print(f"  ✔ Equalizer APO installed on system: {apo.is_installed()}")
     if apo.is_installed():
         print(f"  ✔ Install path: {apo.install_dir}")
         print(f"  ✔ Main config: {apo.main_config_path}")
+        print(f"  ✔ Active device: {diag['active_device_name']} (Hooked: {diag['endpoint_hooked']}, Active: {diag['active']})")
     print("✔ Equalizer APO engine logic verified.\n")
 
     # Test 8: Device Enumeration

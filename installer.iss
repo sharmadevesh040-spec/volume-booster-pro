@@ -271,8 +271,33 @@ begin
   end;
 end;
 
+procedure CleanupLegacyInstall();
+var
+  LegacyDir: String;
+  ResultCode: Integer;
+begin
+  // Terminate any legacy running instance so files and locks clear cleanly
+  Exec('taskkill.exe', '/f /im VolumeBoosterPro.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  // Remove legacy non-Inno user installation if present to avoid duplicate startup entries
+  LegacyDir := ExpandConstant('{localappdata}\Programs\VolumeBoosterPro');
+  if DirExists(LegacyDir) and (CompareText(LegacyDir, ExpandConstant('{app}')) <> 0) then
+  begin
+    Log('Cleaning up legacy installation directory: ' + LegacyDir);
+    DelTree(LegacyDir, True, True, True);
+  end;
+
+  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'VolumeBoosterPro');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\VolumeBoosterPro');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+  begin
+    CleanupLegacyInstall();
+  end;
+
   if CurStep = ssPostInstall then
   begin
     if WizardIsTaskSelected('integrate_apo') then

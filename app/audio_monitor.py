@@ -47,22 +47,33 @@ class AudioMonitor(QObject):
         self._band_levels = [0.0] * 16
         self._idle_phase = 0.0
         self._meter = None
+        self._active_endpoint_id = None
         self._com_initialized = False
+        self._ticks_since_refresh = 0
 
-        if HAS_PYCAW:
-            try:
-                comtypes.CoInitialize()
-                self._com_initialized = True
-                spk = AudioUtilities.GetSpeakers()
-                if spk and spk._dev:
-                    interface = spk._dev.Activate(IAudioMeterInformation._iid_, comtypes.CLSCTX_ALL, None)
-                    self._meter = interface.QueryInterface(IAudioMeterInformation)
-            except Exception:
-                self._meter = None
+        self.refresh_endpoint()
 
         self._timer = QTimer(self)
         self._timer.setInterval(25)  # 40 FPS
         self._timer.timeout.connect(self._poll_audio)
+
+    def refresh_endpoint(self):
+        """Bind or re-bind the Core Audio meter to the current default Windows playback device."""
+        if not HAS_PYCAW:
+            return
+        try:
+            if not self._com_initialized:
+                comtypes.CoInitialize()
+                self._com_initialized = True
+            spk = AudioUtilities.GetSpeakers()
+            spk_id = getattr(spk, "id", None) if spk else None
+            if spk and spk._dev and spk_id != self._active_endpoint_id:
+                interface = spk._dev.Activate(IAudioMeterInformation._iid_, comtypes.CLSCTX_ALL, None)
+                self._meter = interface.QueryInterface(IAudioMeterInformation)
+                self._active_endpoint_id = spk_id
+        except Exception:
+            self._meter = None
+            self._active_endpoint_id = None
 
     def start_monitoring(self):
         """Start polling real-time audio levels."""
@@ -75,6 +86,11 @@ class AudioMonitor(QObject):
 
     def _poll_audio(self):
         """Tick event querying hardware peak and emitting visualizer update."""
+        self._ticks_since_refresh += 1
+        if self._ticks_since_refresh >= 80:  # Every ~2 seconds check for default device change
+            self._ticks_since_refresh = 0
+            self.refresh_endpoint()
+
         peak = 0.0
 
         if self._meter:
@@ -83,7 +99,8 @@ class AudioMonitor(QObject):
                 if val > peak:
                     peak = val
             except Exception:
-                pass
+                self._active_endpoint_id = None
+                self.refresh_endpoint()
 
         is_playing = peak > 0.005
 

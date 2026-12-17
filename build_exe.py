@@ -30,6 +30,7 @@ def build():
         f"--icon={icon_path}",
         f"--add-data=assets;assets",
         "--hidden-import=PySide6",
+        "--hidden-import=PySide6.QtNetwork",
         "--hidden-import=sounddevice",
         "--hidden-import=numpy",
         "--hidden-import=comtypes",

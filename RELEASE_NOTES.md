@@ -11,14 +11,14 @@
 ## 📦 Release Artifacts
 | File | Size | Type | Description |
 | :--- | :--- | :--- | :--- |
-| **VolumeBoosterPro-Setup.exe** | 43,946,310 bytes | Official Installer | Recommended 1-click Windows installer (Program Files) |
-| **VolumeBoosterPro-Windows-Portable.zip** | 65,108,952 bytes | Portable Archive | Standalone folder — run directly without install |
+| **VolumeBoosterPro-Setup.exe** | 43,982,120 bytes | Official Installer | Recommended 1-click Windows installer (Program Files) |
+| **VolumeBoosterPro-Windows-Portable.zip** | 65,149,636 bytes | Portable Archive | Standalone folder — run directly without install |
 | **SHA256SUMS.txt** | 199 bytes | Integrity Checksums | SHA-256 validation hashes |
 
 ## 🛡️ Integrity Checksums (SHA-256)
 ```text
-6924007A946914C2A0B0A5AE150337731A4BF826F83F264F0FF14D4F847EDAF5  VolumeBoosterPro-Setup.exe
-37E210D514C158D03C89F590E8155514A2FBDD4EA84E0BE92819567F90BA7B7D  VolumeBoosterPro-Windows-Portable.zip
+9D6E72EF86FF84412EDCBB7F0A13CAC70810A71C398DA3937E4EF89DC80D8113  VolumeBoosterPro-Setup.exe
+D8CC1EE5982BA53230EBA13612EF50CB7FAD06BAB99B7CE9E08748E4F7F186A5  VolumeBoosterPro-Windows-Portable.zip
 ```
 
 ## 📥 Installation Instructions
