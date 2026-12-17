@@ -438,7 +438,10 @@ class InstallPromptDialog(QDialog):
             )
             # Launch installed application and exit current temporary runner
             try:
-                subprocess.Popen([target], cwd=INSTALL_DIR, creationflags=subprocess.DETACHED_PROCESS if os.name == "nt" else 0)
+                clean_env = os.environ.copy()
+                for k in ["QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH", "_MEIPASS", "_MEIPASS2", "_PYI_APPLICATION_HOME_DIR"]:
+                    clean_env.pop(k, None)
+                subprocess.Popen([target], cwd=INSTALL_DIR, env=clean_env, creationflags=subprocess.DETACHED_PROCESS if os.name == "nt" else 0)
                 sys.exit(0)
             except Exception:
                 self.accept()

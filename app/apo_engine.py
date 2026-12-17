@@ -168,19 +168,108 @@ class EqualizerApoEngine:
         diag = self.get_diagnostics()
         return bool(diag["active"])
 
+    @staticmethod
+    def _build_sanitized_env_snapshot() -> Tuple[Dict[str, Optional[str]], str]:
+        """
+        Temporarily remove PyInstaller / PySide6 Qt environment overrides so external
+        Qt6 tools (such as Equalizer APO's DeviceSelector.exe) initialize their own plugins cleanly.
+        """
+        import sys
+        qt_and_pyi_keys = [
+            "QT_PLUGIN_PATH",
+            "QT_QPA_PLATFORM_PLUGIN_PATH",
+            "QT_QPA_PLATFORM",
+            "QML2_IMPORT_PATH",
+            "QML_IMPORT_PATH",
+            "QT_CONF_PATH",
+            "_MEIPASS",
+            "_MEIPASS2",
+            "_PYI_APPLICATION_HOME_DIR",
+            "_PYI_PARENT_PROCESS_LEVEL",
+            "_PYI_SPLASH_IPC",
+            "PYTHONHOME",
+            "PYTHONPATH",
+        ]
+        saved: Dict[str, Optional[str]] = {}
+        for k in qt_and_pyi_keys:
+            if k in os.environ:
+                saved[k] = os.environ.pop(k)
+
+        orig_path = os.environ.get("PATH", "")
+        meipass = getattr(sys, "_MEIPASS", "")
+        exe_internal = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "_internal")
+        cleaned_parts = []
+        for part in orig_path.split(os.pathsep):
+            clean_part = part.strip().strip('"')
+            if not clean_part:
+                continue
+            try:
+                norm = os.path.normcase(os.path.abspath(clean_part))
+            except Exception:
+                norm = os.path.normcase(clean_part)
+            if meipass and norm.startswith(os.path.normcase(os.path.abspath(meipass))):
+                continue
+            if norm.startswith(os.path.normcase(os.path.abspath(exe_internal))):
+                continue
+            if "\\pyside6" in norm or "\\shiboken6" in norm:
+                continue
+            cleaned_parts.append(part)
+        os.environ["PATH"] = os.pathsep.join(cleaned_parts)
+        return saved, orig_path
+
+    @staticmethod
+    def _restore_env_snapshot(saved: Dict[str, Optional[str]], orig_path: str) -> None:
+        """Restore parent process environment variables after launching an external tool."""
+        os.environ["PATH"] = orig_path
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+
     def launch_configurator(self) -> bool:
-        """Launch Equalizer APO Configurator (DeviceSelector.exe) as Administrator."""
+        """Launch Equalizer APO Configurator (DeviceSelector.exe) as Administrator with clean Qt env."""
         import ctypes
+        import ctypes.wintypes
         if not self.install_dir:
             return False
+
+        class SHELLEXECUTEINFOW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.wintypes.DWORD),
+                ("fMask", ctypes.wintypes.ULONG),
+                ("hwnd", ctypes.wintypes.HWND),
+                ("lpVerb", ctypes.wintypes.LPCWSTR),
+                ("lpFile", ctypes.wintypes.LPCWSTR),
+                ("lpParameters", ctypes.wintypes.LPCWSTR),
+                ("lpDirectory", ctypes.wintypes.LPCWSTR),
+                ("nShow", ctypes.c_int),
+                ("hInstApp", ctypes.wintypes.HINSTANCE),
+                ("lpIDList", ctypes.c_void_p),
+                ("lpClass", ctypes.wintypes.LPCWSTR),
+                ("hkeyClass", ctypes.wintypes.HKEY),
+                ("dwHotKey", ctypes.wintypes.DWORD),
+                ("hIconOrMonitor", ctypes.wintypes.HANDLE),
+                ("hProcess", ctypes.wintypes.HANDLE),
+            ]
+
         for name in ["DeviceSelector.exe", "Configurator.exe", "DeviceSelector", "Configurator"]:
             exe = os.path.join(self.install_dir, name)
             if os.path.exists(exe):
+                saved, orig_path = self._build_sanitized_env_snapshot()
                 try:
-                    res = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, None, None, 1)
-                    return res > 32
+                    sei = SHELLEXECUTEINFOW()
+                    sei.cbSize = ctypes.sizeof(sei)
+                    sei.fMask = 0x00000100  # SEE_MASK_NOASYNC (reads clean env synchronously)
+                    sei.lpVerb = "runas"
+                    sei.lpFile = exe
+                    sei.lpParameters = None
+                    sei.lpDirectory = self.install_dir
+                    sei.nShow = 1
+                    ok = ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei))
+                    return bool(ok)
                 except Exception:
                     return False
+                finally:
+                    self._restore_env_snapshot(saved, orig_path)
         return False
 
     def is_integrated(self) -> bool:

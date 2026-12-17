@@ -134,6 +134,16 @@ def run_tests():
         print(f"  ✔ Install path: {apo.install_dir}")
         print(f"  ✔ Main config: {apo.main_config_path}")
         print(f"  ✔ Active device: {diag['active_device_name']} (Hooked: {diag['endpoint_hooked']}, Active: {diag['active']})")
+
+    # Verify Qt environment sanitization prevents PyInstaller from breaking DeviceSelector.exe
+    os.environ["QT_PLUGIN_PATH"] = r"C:\fake\PySide6\plugins"
+    saved, orig_path = apo._build_sanitized_env_snapshot()
+    try:
+        assert "QT_PLUGIN_PATH" not in os.environ
+    finally:
+        apo._restore_env_snapshot(saved, orig_path)
+    assert os.environ.get("QT_PLUGIN_PATH") == r"C:\fake\PySide6\plugins"
+    os.environ.pop("QT_PLUGIN_PATH", None)
     print("✔ Equalizer APO engine logic verified.\n")
 
     # Test 8: Device Enumeration
